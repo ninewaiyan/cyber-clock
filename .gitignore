@@ -1,0 +1,12 @@
+# Maven output
+target/
+
+# Local runtime state created by scripts/setup.sh and scripts/run-local.sh
+.run/
+.tools/
+
+# IDE / OS noise
+.idea/
+.vscode/
+*.iml
+.DS_Store
