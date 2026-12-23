@@ -27,8 +27,18 @@ import java.util.regex.Pattern;
  */
 public final class HostInfoService {
 
-    private static final int MAX_DISKS = 8;
+    private static final int MAX_DISKS = 12;
     private static final Pattern OCTAL_ESCAPE = Pattern.compile("\\\\([0-7]{3})");
+    private static final Set<String> NETWORK_FILE_SYSTEMS = Set.of(
+            "nfs", "nfs4", "cifs", "smb3", "smbfs", "afs", "ceph", "cephfs",
+            "glusterfs", "fuse.sshfs", "fuse.rclone", "fuse.s3fs", "davfs", "davfs2",
+            "ncpfs", "9p.network"
+    );
+    private static final Set<String> HOST_SHARE_FILE_SYSTEMS = Set.of("9p", "drvfs", "virtiofs");
+    private static final List<String> VIRTUAL_MODEL_HINTS = List.of(
+            "virtual", "vmware", "qemu", "vbox", "virtualbox", "xen", "hyper-v",
+            "google", "amazon", "azure", "bochs", "parallels"
+    );
     private static final Set<String> PSEUDO_FILE_SYSTEMS = Set.of(
             "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "cgroup", "cgroup2",
             "pstore", "securityfs", "debugfs", "tracefs", "configfs", "fusectl",
@@ -97,14 +107,14 @@ public final class HostInfoService {
                 if (columns.length < 3) {
                     continue;
                 }
-                String source = columns[0];
+                String source = decodeMountPath(columns[0]);
                 String mountPoint = decodeMountPath(columns[1]);
                 String fileSystem = columns[2].toLowerCase(Locale.ROOT);
                 boolean isRoot = "/".equals(mountPoint);
                 if (PSEUDO_FILE_SYSTEMS.contains(fileSystem)) {
                     continue;
                 }
-                if (!isRoot && !source.startsWith("/dev/")) {
+                if (!isStorageMount(source, fileSystem, mountPoint, isRoot)) {
                     continue;
                 }
                 if (!mountPoint.startsWith("/")) {
@@ -119,7 +129,9 @@ public final class HostInfoService {
                 if (!directory.isDirectory()) {
                     continue;
                 }
-                DiskSpaceInfo info = describeDisk(mountPoint, fileSystem, directory);
+                String filterFs = NETWORK_FILE_SYSTEMS.contains(fileSystem) ? "network"
+                        : HOST_SHARE_FILE_SYSTEMS.contains(fileSystem) ? "host" : null;
+                DiskSpaceInfo info = describeDisk(mountPoint, fileSystem, source, filterFs, directory);
                 if (info != null) {
                     candidates.add(new MountCandidate(source, isRoot, info));
                 }
@@ -147,13 +159,28 @@ public final class HostInfoService {
         return result;
     }
 
+    /** Includes root, real block devices, network shares (NAS) and VM host shares. */
+    private static boolean isStorageMount(String source, String fileSystem, String mountPoint, boolean isRoot) {
+        if (isRoot) {
+            return true;
+        }
+        if (NETWORK_FILE_SYSTEMS.contains(fileSystem) || HOST_SHARE_FILE_SYSTEMS.contains(fileSystem)) {
+            return true;
+        }
+        if (source.startsWith("/dev/") || source.startsWith("//")) {
+            return true;
+        }
+        return fileSystem.startsWith("fuse.") && (source.contains(":") || source.startsWith("//"));
+    }
+
     /** Portable fallback for non-Linux systems and JVMs without /proc/mounts. */
     private static List<DiskSpaceInfo> readFileRoots() {
         List<DiskSpaceInfo> result = new ArrayList<>();
         File[] roots = File.listRoots();
         if (roots != null) {
             for (File root : roots) {
-                DiskSpaceInfo info = describeDisk(root.getAbsolutePath(), "filesystem", root);
+                DiskSpaceInfo info = describeDisk(
+                        root.getAbsolutePath(), "filesystem", root.getAbsolutePath(), null, root);
                 if (info != null) {
                     result.add(info);
                     if (result.size() >= MAX_DISKS) {
@@ -165,7 +192,8 @@ public final class HostInfoService {
         return result;
     }
 
-    private static DiskSpaceInfo describeDisk(String mountPoint, String fileSystem, File directory) {
+    private static DiskSpaceInfo describeDisk(
+            String mountPoint, String fileSystem, String source, String forcedStorageType, File directory) {
         long total = directory.getTotalSpace();
         if (total <= 0) {
             return null;
@@ -173,15 +201,85 @@ public final class HostInfoService {
         long free = Math.max(0L, Math.min(total, directory.getFreeSpace()));
         long usable = Math.max(0L, Math.min(free, directory.getUsableSpace()));
         long used = total - free;
+
+        String model = forcedStorageType == null ? readBlockModel(source) : "";
+        String storageType = forcedStorageType != null
+                ? forcedStorageType
+                : classifyBlockStorage(source, model);
         return new DiskSpaceInfo(
                 mountPoint,
                 fileSystem,
+                source,
+                storageType,
+                model,
                 total,
                 free,
                 usable,
                 used,
                 percent(used, total)
         );
+    }
+
+    /**
+     * Classifies a local block device as physical or virtual by reading the
+     * kernel-reported model from sysfs (for example "Virtual Disk" under WSL
+     * or a hypervisor). Unknown or unmounted devices stay {@code local}.
+     */
+    private static String classifyBlockStorage(String source, String model) {
+        if (!source.startsWith("/dev/")) {
+            return source.startsWith("//") ? "network" : "local";
+        }
+        if (model == null || model.isBlank()) {
+            return "local";
+        }
+        String lower = model.toLowerCase(Locale.ROOT);
+        for (String hint : VIRTUAL_MODEL_HINTS) {
+            if (lower.contains(hint)) {
+                return "virtual";
+            }
+        }
+        return "physical";
+    }
+
+    private static String readBlockModel(String source) {
+        if (!source.startsWith("/dev/")) {
+            return "";
+        }
+        String name = source.substring("/dev/".length());
+        if (name.isEmpty() || name.contains("/")) {
+            return "";
+        }
+        for (String candidate : new String[] {name, blockDeviceName(name)}) {
+            Path modelFile = Paths.get("/sys/block", candidate, "device", "model");
+            if (!Files.isReadable(modelFile)) {
+                modelFile = Paths.get("/sys/class/block", candidate, "device", "model");
+            }
+            if (!Files.isReadable(modelFile)) {
+                continue;
+            }
+            try {
+                return Files.readString(modelFile, StandardCharsets.UTF_8).trim();
+            } catch (RuntimeException | java.io.IOException ignored) {
+                return "";
+            }
+        }
+        return "";
+    }
+
+    /** Maps partition names such as sda1, nvme0n1p2 or mmcblk0p1 to their parent block device. */
+    private static String blockDeviceName(String name) {
+        if (name.startsWith("nvme") || name.startsWith("mmcblk")) {
+            int p = name.lastIndexOf('p');
+            if (p > 0 && name.substring(p + 1).chars().allMatch(Character::isDigit)) {
+                return name.substring(0, p);
+            }
+            return name;
+        }
+        int end = name.length();
+        while (end > 0 && Character.isDigit(name.charAt(end - 1))) {
+            end--;
+        }
+        return end > 0 ? name.substring(0, end) : name;
     }
 
     private static String decodeMountPath(String raw) {

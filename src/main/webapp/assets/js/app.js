@@ -473,6 +473,21 @@
     return `${formatBytes(disk.usedBytes)} used of ${formatBytes(disk.totalBytes)} / ${formatBytes(disk.usableBytes)} available`;
   }
 
+  function diskStorageKind(disk) {
+    const type = String((disk && disk.storageType) || 'local').toLowerCase();
+    return ['physical', 'virtual', 'network', 'host', 'local'].includes(type) ? type : 'local';
+  }
+
+  function diskStorageLabel(disk) {
+    switch (diskStorageKind(disk)) {
+      case 'physical': return 'PHYSICAL DISK';
+      case 'virtual': return 'VIRTUAL DISK';
+      case 'network': return 'NAS / NETWORK';
+      case 'host': return 'HOST SHARE';
+      default: return 'LOCAL';
+    }
+  }
+
   function formatUtcDateTime(value) {
     const date = toDate(value);
     if (!date) return value ? String(value) : '—';
@@ -943,10 +958,20 @@
         const fileSystem = document.createElement('span');
         fileSystem.className = 'disk-fs';
         fileSystem.textContent = disk.fileSystem;
+        const kind = document.createElement('span');
+        kind.className = `disk-kind disk-kind--${diskStorageKind(disk)}`;
+        kind.textContent = diskStorageLabel(disk);
         const percent = document.createElement('span');
         percent.className = 'disk-percent';
         percent.textContent = `${formatPercent(disk.usagePercent)} USED`;
-        head.append(mount, fileSystem, percent);
+        head.append(mount, fileSystem, kind, percent);
+
+        const sourceLine = document.createElement('div');
+        sourceLine.className = 'disk-source';
+        const sourceValue = String(disk.source || '').trim();
+        const modelValue = String(disk.model || '').trim();
+        sourceLine.textContent = [sourceValue, modelValue].filter(Boolean).join(' · ') || 'backing device not reported';
+        sourceLine.title = 'Backing device or remote export';
 
         const usage = clamp(Number(disk.usagePercent) || 0, 0, 100);
         const bar = document.createElement('progress');
@@ -967,7 +992,7 @@
         total.textContent = `${formatBytes(disk.totalBytes)} total`;
         meta.append(used, available, total);
 
-        row.append(head, bar, meta);
+        row.append(head, sourceLine, bar, meta);
         container.appendChild(row);
       });
     });

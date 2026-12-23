@@ -71,7 +71,7 @@ All values are real and sampled on each refresh:
 - **JVM heap** usage gauge (used/committed/max/percent) and **non-heap** usage.
 - **Host physical memory** (used/free/total/percent) and **swap space**.
 - **System CPU load**, **JVM process CPU load**, **JVM process CPU time** and **host uptime**.
-- **Disk space** for mounted filesystems (mount point, filesystem type, used/available/total, usage bar, percent).
+- **Disk space** for mounted filesystems, one row per mount (mount point, filesystem type, storage badge — physical disk / virtual disk / NAS-network / host share — backing device or remote export, used/available/total, usage bar, percent).
 - **Server date and time** in UTC plus the equivalent local time.
 - Auto-refresh every 15 seconds (pauses in hidden tabs) and manual refresh controls.
 
@@ -197,7 +197,7 @@ Examples:
 ./scripts/run-local.sh --help                                        # all options
 ```
 
-Press `Ctrl+C` to stop. The local run reports the real container identity, e.g. `Eclipse Jetty 11.0.26`, servlet `5.0`, `serverMode: jetty`.
+Press `Ctrl+C` to stop, or from another terminal run `./scripts/stop.sh --local` (default `./scripts/stop.sh` stops both local Jetty and any setup-managed JBoss EAP). The local run reports the real container identity, e.g. `Eclipse Jetty 11.0.26`, servlet `5.0`, `serverMode: jetty`.
 
 ---
 
@@ -235,7 +235,7 @@ Not exposed: credentials, JNDI values, environment dumps, JVM input arguments, a
 - **Physical memory / swap:** optional `com.sun.management.OperatingSystemMXBean` methods, read via reflection so the WAR stays portable across JVMs. If a JVM or a security policy blocks them, values are `-1` and the UI shows `N/A` / `Unavailable` / `Not configured`.
 - **CPU load / process CPU:** system load average from `OperatingSystemMXBean`; system CPU load, JVM process CPU load and process CPU time from the optional extended bean. `N/A` is shown when unavailable (for example JVM process CPU metrics may be blocked inside a hardened container).
 - **Host uptime:** Linux `/proc/uptime`; `N/A` on other platforms.
-- **Disk space:** Linux reads `/proc/mounts` and reports root plus real block-device mounts (pseudo filesystems such as `proc`, `sysfs`, `tmpfs`, `cgroup*`, `devpts` and WSL helper mounts are skipped; root is listed first; up to 8 filesystems). Other platforms fall back to `File.listRoots()`.
+- **Disk space:** Linux reads `/proc/mounts` and reports root, real block-device mounts, network shares (NFS, CIFS/SMB, SSHFS, Ceph, GlusterFS, rclone, …) and VM host shares (WSL 9p/Windows drives); pseudo filesystems (`proc`, `sysfs`, `tmpfs`, `cgroup*`, `devpts`) and WSL-internal helper mounts are skipped; root is listed first; up to 12 filesystems. Each entry includes the backing `source`, a `storageType` (`physical`, `virtual`, `network`, `host` or `local`) and the kernel-reported disk `model`. Other platforms fall back to `File.listRoots()`.
 - Host, server and application values are refreshed together every 15 seconds.
 
 ---
@@ -328,6 +328,9 @@ All paths are relative to the context root chosen by the WAR filename. The UI de
       {
         "mountPoint": "/",
         "fileSystem": "ext4",
+        "source": "/dev/sde",
+        "storageType": "virtual",
+        "model": "Virtual Disk",
         "totalBytes": 1081101176832,
         "freeBytes": 1072042778624,
         "usableBytes": 1017050423296,
@@ -542,7 +545,7 @@ Authentication is intentionally not included. If you expose the console beyond a
 | `scripts/deploy.sh` | Copy `target/cyberclock.war` to JBoss EAP `standalone/deployments/`, wait for `.deployed`, verify |
 | `scripts/verify.sh` | Verify UI, static assets, `/api/health`, `/api/info` (including host/disk fields), `/api/zones`, and security headers |
 | `scripts/undeploy.sh` | Remove only `cyberclock.war` from JBoss EAP; server keeps running |
-| `scripts/stop.sh` | Stop the JBoss EAP JVM started by `setup.sh` (PID + command-line checked) |
+| `scripts/stop.sh` | Stop local CyberClock servers started by this repo: embedded Jetty (`run-local.sh`) and/or JBoss EAP (`setup.sh`), with PID + command-line checks (`--local` / `--jboss` to target one) |
 
 ### Script environment variables
 

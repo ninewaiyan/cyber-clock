@@ -27,6 +27,11 @@ class HostInfoServiceTest {
             assertNotNull(disk.mountPoint());
             assertFalse(disk.mountPoint().isBlank());
             assertFalse(disk.fileSystem().isBlank());
+            assertNotNull(disk.source());
+            assertNotNull(disk.storageType());
+            assertTrue(java.util.Set.of("physical", "virtual", "network", "host", "local")
+                    .contains(disk.storageType()), "unexpected storage type: " + disk.storageType());
+            assertNotNull(disk.model());
             assertTrue(disk.totalBytes() > 0);
             assertTrue(disk.usedBytes() >= 0);
             assertTrue(disk.usableBytes() >= 0);
